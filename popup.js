@@ -4,7 +4,7 @@
 
 const PP = {
   tab: null, url: '', settings: null, nodes: new Map(), folders: [], rootId: '0',
-  recent: [], chosen: null, existing: null, find: '', hi: 0, last: null, closeTimer: null,
+  recent: [], chosen: null, existing: null, find: '', hi: 0, last: null, closeTimer: null, saving: false,
 };
 
 const isRoot = (f) => f.parentId === PP.rootId;
@@ -99,7 +99,7 @@ function renderList() {
   const searching = !!PP.find.trim();
   const m = matches();
   if (searching) { PP.hi = Math.min(PP.hi, Math.max(0, m.length - 1)); if (m[PP.hi]) PP.chosen = m[PP.hi].id; }
-  if (!m.length) { box.replaceChildren(el('div', 'empty-tree', 'No folder with that name.')); $('#ppSave').disabled = true; return; }
+  if (!m.length) { box.replaceChildren(el('div', 'empty-tree', 'No folder with that name.')); $('#ppSave').disabled = true; renderRecent(); return; }
   box.replaceChildren(...m.map((f) => {
     const it = el('div', 'fitem');
     it.dataset.id = f.id;
@@ -119,7 +119,8 @@ function renderList() {
 function choose(id) { if (holds(PP.nodes.get(id))) { PP.chosen = id; renderList(); } }
 
 async function save(target = PP.chosen) {
-  if (!target || !holds(PP.nodes.get(target)) || !isOpenable(PP.url)) return;
+  if (PP.saving || !target || !holds(PP.nodes.get(target)) || !isOpenable(PP.url)) return;
+  PP.saving = true; // FIX: double-click / repeated Enter could create the same bookmark twice
   $('#ppSave').disabled = true;
   const title = cleanTitle($('#ppTitle').value) || hostOf(PP.url);
   try {
@@ -136,6 +137,7 @@ async function save(target = PP.chosen) {
     console.warn(e);
     note('The browser didn’t accept this bookmark.', true);
     $('#ppSave').disabled = false;
+    PP.saving = false;
     return;
   }
   const recent = [target, ...PP.recent.filter((x) => x !== target)];
@@ -155,6 +157,7 @@ async function undoSave() {
   clearTimeout(PP.closeTimer);
   const l = PP.last;
   if (!l) return;
+  PP.last = null; // FIX: a second click on Undo tried to undo again
   try {
     if (l.type === 'create') await bm.remove(l.id);
     else { await bm.move(l.id, { parentId: l.parentId, index: l.index }); await bm.update(l.id, { title: l.title }); }
@@ -171,9 +174,15 @@ $('#ppFind').addEventListener('keydown', (e) => {
   const i = Math.max(0, m.findIndex((f) => f.id === PP.chosen));
   if (e.key === 'ArrowDown') { e.preventDefault(); PP.hi = Math.min(i + 1, m.length - 1); PP.chosen = m[PP.hi]?.id; renderList(); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); PP.hi = Math.max(i - 1, 0); PP.chosen = m[PP.hi]?.id; renderList(); }
-  else if (e.key === 'Enter') { e.preventDefault(); save(); }
+  else if (e.key === 'Enter') {
+    e.preventDefault();
+    // FIX: with no matching folder, Enter used to save into the previously chosen (now hidden) folder.
+    // Also stops a second Enter from saving the page twice while the first save is running.
+    if ((PP.find.trim() && !m.length) || $('#ppSave').disabled) return;
+    save();
+  }
 });
-$('#ppTitle').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+$('#ppTitle').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!$('#ppSave').disabled) save(); } });
 $('#ppList').addEventListener('click', (e) => { const it = e.target.closest('.fitem'); if (it) choose(it.dataset.id); });
 $('#ppList').addEventListener('dblclick', (e) => { const it = e.target.closest('.fitem'); if (it) save(it.dataset.id); });
 $('#ppRecent').addEventListener('click', (e) => { const c = e.target.closest('.chip'); if (c) choose(c.dataset.id); });

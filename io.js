@@ -11,7 +11,7 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_ITEMS = 100000;
 const MAX_DEPTH = 40;
 const MAX_URL = 16384;
-const FORMATS = new Set(['bookmarksfixer', 'bookmarkflick']); // accept backups from the old name
+const FORMATS = new Set(['bookmarksfixer']);
 const IMPORTABLE = OPENABLE; // same allowlist as opening links (common.js)
 function safeUrl(u) {
   if (typeof u !== 'string') return null;
@@ -240,8 +240,10 @@ function parseHtml(text) {
         if (!takeItem(B)) break;
         let sub = dt.querySelector(':scope > dl');
         if (!sub) { let nx = dt.nextElementSibling; while (nx && nx.tagName === 'P') nx = nx.nextElementSibling; if (nx?.tagName === 'DL') sub = nx; }
-        out.push({ type: 'folder', title: cleanTitle(h3.textContent), children: sub ? readDl(sub, depth + 1) : [],
-          _bar: h3.hasAttribute('personal_toolbar_folder') });
+        out.push({
+          type: 'folder', title: cleanTitle(h3.textContent), children: sub ? readDl(sub, depth + 1) : [],
+          _bar: h3.hasAttribute('personal_toolbar_folder')
+        });
       }
     }
     return out;
@@ -255,8 +257,10 @@ function parseHtml(text) {
     else if (n.type === 'folder' && /^mobile (bookmarks|favorites|favourites)$/i.test(n.title)) roots.mobile.push(...n.children.map(strip));
     else roots.other.push(strip(n));
   }
-  return { kind: 'library', from: 'HTML bookmarks file', blocked: B.blocked, truncated: B.truncated,
-    roots: Object.entries(roots).filter(([, c]) => c.length).map(([key, children]) => ({ key, title: '', children })) };
+  return {
+    kind: 'library', from: 'HTML bookmarks file', blocked: B.blocked, truncated: B.truncated,
+    roots: Object.entries(roots).filter(([, c]) => c.length).map(([key, children]) => ({ key, title: '', children }))
+  };
 }
 
 function importItems(p) { return p.kind === 'library' ? p.roots.flatMap((r) => r.children) : [p.folder]; }
@@ -368,19 +372,23 @@ async function doImport() {
           if (!id) {
             const f = await bm.create({ parentId, title: cleanTitle(it.title) });
             id = f.id;
-            if (!parentIsNew) created.push({ id, folder: true });
+            // Keep the cache current so a second same-named folder in the file is combined, not duplicated.
+            if (!parentIsNew) { created.push({ id, folder: true }); childCache.get(parentId)?.push(f); }
           }
           done++;
           await put(it.children || [], id, isNew, depth + 1);
         } else {
+          // FIX: this used to call normUrl(), which doesn't exist, so every bookmark going into an
+          // existing folder threw and was counted as "couldn't be added". Use the duplicate key instead.
           if (merge && !parentIsNew) {
-            const dup = (await childrenOf(parentId)).some((c) => c.url && normUrl(c.url) === normUrl(it.url));
+            const key = linkKey(it.url, S.settings);
+            const dup = (await childrenOf(parentId)).some((c) => c.url && linkKey(c.url, S.settings) === key);
             if (dup) { skipped++; done++; continue; }
           }
           const url = safeUrl(it.url);
           if (!url) { failed++; done++; continue; }
           const b = await bm.create({ parentId, title: cleanTitle(it.title), url });
-          if (!parentIsNew) created.push({ id: b.id, folder: false });
+          if (!parentIsNew) { created.push({ id: b.id, folder: false }); childCache.get(parentId)?.push(b); }
           added++; done++;
         }
       } catch (e) {

@@ -96,6 +96,19 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minma
 
 /* trees */
 .tree { flex: 1; overflow: auto; padding: 0 8px 12px; }
+/* 1.0.2: tree + drag scroll zones. The zones float over the tree, so it never loses height. */
+.tree-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tree-wrap > .tree { min-height: 0; }
+.scroll-zone { position: absolute; left: 8px; right: 8px; z-index: 4; height: 30px; display: flex; align-items: center; justify-content: center; gap: 6px;
+  font-size: 11.5px; font-weight: 600; color: var(--accent); background: var(--surface); border: 1px dashed var(--accent); border-radius: var(--r);
+  box-shadow: 0 2px 10px rgba(0,0,0,.12); pointer-events: auto; }
+.scroll-zone[hidden] { display: none; }
+.scroll-zone.up { top: 2px; }
+.scroll-zone.down { bottom: 2px; }
+.scroll-zone .ico { width: 13px; height: 13px; }
+.scroll-zone.up .ico svg { transform: rotate(180deg); }
+.scroll-zone.on { background: var(--accent); color: var(--on-accent); border-style: solid; }
+.fitem.open-soon .twisty { background: var(--accent); color: var(--on-accent); }
 .fitem { position: relative; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border-radius: var(--r); cursor: pointer; user-select: none; white-space: nowrap; color: var(--text-2); }
 .fitem:hover { background: var(--surface-3); color: var(--text); }
 .fitem.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line); }
@@ -137,13 +150,19 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minma
 .suggest.drop { background: var(--accent); color: var(--on-accent); }
 .recent-wrap { padding: 4px 16px 10px; flex: none; }
 .mini-label { font-size: 11px; color: var(--muted); margin-bottom: 6px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
-.recent { display: flex; flex-wrap: wrap; gap: 4px; }
+/* 1.0.2: one line that scrolls sideways (wheel, trackpad, or hold a drag at either end) instead of wrapping. */
+.recent { display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
+.recent::-webkit-scrollbar { display: none; }
+.recent .chip { flex: none; max-width: 170px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 26px; border: 1px solid var(--line-strong); background: var(--surface); border-radius: var(--r); padding: 0 8px 0 4px; font-size: 12.5px; }
 .chip:hover { border-color: var(--accent); }
 .chip.drop, .chip.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .chip kbd { padding: 1px 4px; border: none; background: var(--surface-2); }
 .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trash-zone { display: flex; align-items: center; justify-content: center; gap: 8px; flex: none; height: 48px; margin: 8px 12px; border: 1px dashed var(--danger); border-radius: var(--r); color: var(--danger); font-weight: 500; }
+/* 1.0.2: the bin floats over the "New folder" row instead of pushing the tree up when a drag starts. */
+#destPane { position: relative; }
+.trash-zone { position: absolute; left: 8px; right: 8px; bottom: 2px; z-index: 5; display: flex; align-items: center; justify-content: center; gap: 8px; height: 38px; margin: 0; background: var(--bg); border: 1px dashed var(--danger); border-radius: var(--r); color: var(--danger); font-weight: 500; }
+.trash-zone[hidden] { display: none; }
 .trash-zone.drop { background: var(--danger); color: #fff; border-style: solid; }
 .new-folder-row { display: flex; align-items: center; gap: 8px; flex: none; height: 40px; padding: 0 16px; border: none; border-top: 1px solid var(--line); background: none; color: var(--text-2); font-weight: 500; text-align: left; }
 .new-folder-row:hover { background: var(--surface-3); color: var(--text); }
@@ -243,6 +262,13 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minma
 .about-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .about-head img { border-radius: var(--r-lg); }
 .about-head h2 { margin: 0; }
+.modal a { color: var(--accent); text-decoration: none; font-weight: 500; }
+.modal a:hover { text-decoration: underline; }
+.about-note { margin: 0 0 6px; font-size: 12.5px; }
+.about-steps { margin: 6px 0 0; color: var(--text-2); font-size: 12.5px; }
+.about-steps li { margin: 5px 0; }
+.about-credit { margin: 18px 0 0; padding-top: 12px; border-top: 1px solid var(--line); text-align: center; color: var(--muted); font-size: 12px; }
+.about-credit b { color: var(--text); font-weight: 600; }
 
 /* clean-up */
 .tab-n { font: 11px var(--mono); color: var(--muted); margin-left: 2px; }

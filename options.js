@@ -141,7 +141,7 @@ chrome.storage.onChanged.addListener((ch, area) => {
 
 (async function init() {
   hydrateIcons();
-  $('#ver').textContent = `Version ${chrome.runtime.getManifest().version}`;
+  $('#ver').textContent = `Version ${chrome.runtime.getManifest().version} · Made by Anas · techtasuku@gmail.com`;
   await loadFolders();
   O.s = await loadSettings();
   O.rules = O.s.rules.map((r) => ({ ...r }));

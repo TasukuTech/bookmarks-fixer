@@ -27,6 +27,7 @@ const S = {
   selected: new Set(),
   cursor: null,
   anchor: null,
+  resume: null,            // where the arrow keys continue after a multi-move (nothing is highlighted)
   recent: [],
   collapsed: new Set(),
   undo: [],
@@ -184,26 +185,33 @@ async function runBusy(fn) {
 function actionIds() {
   return [...S.selected].filter((id) => S.nodes.has(id)).sort((a, b) => (S.order.get(a) ?? 0) - (S.order.get(b) ?? 0));
 }
-function selectOnly(id) { S.selected = new Set(id ? [id] : []); S.cursor = id || null; S.anchor = id || null; }
+function selectOnly(id) { S.selected = new Set(id ? [id] : []); S.cursor = id || null; S.anchor = id || null; S.resume = null; }
 function clearSelection() { S.selected = new Set(); S.anchor = S.cursor; }
-function toggleOne(id) { S.selected.has(id) ? S.selected.delete(id) : S.selected.add(id); S.cursor = id; S.anchor = id; }
+function toggleOne(id) { S.selected.has(id) ? S.selected.delete(id) : S.selected.add(id); S.cursor = id; S.anchor = id; S.resume = null; }
 function selectRange(fromId, toId) {
   const a = S.visible.indexOf(fromId), b = S.visible.indexOf(toId);
   if (a < 0 || b < 0) return selectOnly(toId);
   const [lo, hi] = a < b ? [a, b] : [b, a];
   S.selected = new Set(S.visible.slice(lo, hi + 1));
   S.cursor = toId;
+  S.resume = null;
 }
 function pruneSelection() {
   const vis = new Set(S.visible);
   S.selected = new Set([...S.selected].filter((id) => vis.has(id)));
-  if (!vis.has(S.cursor)) S.cursor = S.visible[0] || null;
-  if (!vis.has(S.anchor)) S.anchor = S.cursor;
+  // FIX: used to jump the cursor to the first row, which looked like a stray selection.
+  if (S.cursor && !vis.has(S.cursor)) S.cursor = null;
+  if (S.anchor && !vis.has(S.anchor)) S.anchor = S.cursor;
+  if (S.resume && !vis.has(S.resume)) S.resume = null;
 }
 function moveCursor(delta, extend) {
   if (!S.visible.length) return;
   let i = S.visible.indexOf(S.cursor);
-  i = i < 0 ? 0 : Math.max(0, Math.min(S.visible.length - 1, i + delta));
+  if (i < 0) {
+    // Nothing focused: continue from where the last multi-move left off, else start at the top.
+    const r = S.resume ? S.visible.indexOf(S.resume) : -1;
+    i = r >= 0 ? r : 0;
+  } else i = Math.max(0, Math.min(S.visible.length - 1, i + delta));
   const id = S.visible[i];
   if (extend) selectRange(S.anchor || id, id); else selectOnly(id);
   paintSelection(true);
@@ -217,13 +225,17 @@ function nextAfter(ids) {
   for (let i = min - 1; i >= 0; i--) if (!set.has(S.visible[i])) return S.visible[i];
   return null;
 }
-/* One bookmark -> select the next one (if Auto-advance is on). Several -> clear the selection. */
-function afterWrite(ids, next) {
+/* One bookmark moved by click/keys -> select the next one (if Auto-advance is on).
+   Several bookmarks, or anything moved by drag and drop -> nothing stays selected or highlighted.
+   FIX: the old code left the cursor outline (and row buttons) on the bookmark after the moved ones,
+   which looked like a bookmark had been selected that the user never picked. */
+function afterWrite(ids, next, { viaDrag = false } = {}) {
   const nextVisible = next && S.visible.includes(next) ? next : null;
-  if (ids.length === 1 && S.settings.autoAdvance && nextVisible) return selectOnly(nextVisible);
+  if (ids.length === 1 && S.settings.autoAdvance && nextVisible && !viaDrag) return selectOnly(nextVisible);
   S.selected = new Set();
-  S.cursor = nextVisible || S.visible[0] || null;
-  S.anchor = S.cursor;
+  S.cursor = null;
+  S.anchor = null;
+  S.resume = nextVisible;
 }
 
 /* ---------- rendering ---------- */
@@ -694,7 +706,7 @@ function pushRecent(fid) {
   savePrefs();
 }
 
-async function moveTo(fid) {
+async function moveTo(fid, { viaDrag = false } = {}) {
   if (S.busy) return;
   if (!fid || !folderExists(fid)) return;
   const all = actionIds();
@@ -712,7 +724,7 @@ async function moveTo(fid) {
   S.undo.push({ type: 'move', items });
   pushRecent(fid);
   ids.forEach((id) => S.justMoved.add(id));
-  await reload(() => afterWrite(ids, next));
+  await reload(() => afterWrite(ids, next, { viaDrag }));
   flashFolder(fid);
   const dest = S.nodes.get(fid)?.title || pathOf(fid);
   const msg = moved === ids.length ? `Moved ${plural(moved, 'bookmark')} to ${dest}` : `Moved ${moved} of ${ids.length} to ${dest}. Some are locked by the browser.`;
@@ -872,7 +884,7 @@ async function keepOnly(id) {
 }
 
 /* ---------- actions: delete / edit / new folder ---------- */
-async function deleteSelected() {
+async function deleteSelected({ viaDrag = false } = {}) {
   if (S.busy) return;
   const ids = actionIds();
   if (!ids.length) return toast('Select a bookmark first');
@@ -887,7 +899,7 @@ async function deleteSelected() {
   }
   const next = nextAfter(ids);
   const n = await removeBookmarks(ids);
-  await reload(() => afterWrite(ids, next));
+  await reload(() => afterWrite(ids, next, { viaDrag }));
   toast(`Deleted ${plural(n, 'bookmark')}`, true);
 }
 
@@ -1078,8 +1090,7 @@ function setView(v) {
   S.view = v;
   savePrefs();
   computeVisible();
-  clearSelection();
-  pruneSelection();
+  S.selected = new Set(); S.cursor = null; S.anchor = null; S.resume = null;
   $('#rows').scrollTop = 0;
   renderSource();
   renderList();
@@ -1173,6 +1184,7 @@ $('#recent').addEventListener('click', (e) => {
 $('#suggest').addEventListener('click', () => { const id = $('#suggest').dataset.id; if (id) moveTo(id); });
 
 /* ---------- drag & drop ---------- */
+let dropRow = null, dropAfter = false;
 function clearDropMarks() {
   document.querySelectorAll('.drop, .drop-before, .drop-after, .dragging').forEach((x) => x.classList.remove('drop', 'drop-before', 'drop-after', 'dragging'));
 }
@@ -1181,6 +1193,7 @@ function startDrag(kind, id, e, label) {
   e.dataTransfer.effectAllowed = 'move';
   e.dataTransfer.setData('text/plain', label);
   $('#trash').hidden = false;
+  updateScrollZones();
   $('#trashText').textContent = kind === 'folder' ? 'Drop here to delete the folder' : `Drop here to delete ${plural(S.selected.size, 'bookmark')}`;
 }
 $('#rows').addEventListener('dragstart', (e) => {
@@ -1201,7 +1214,145 @@ document.addEventListener('dragend', () => {
   S.drag = null;
   $('#trash').hidden = true;
   clearDropMarks();
+  dropRow = null; // FIX: a cancelled reorder drag (Esc) left a stale drop target behind
+  stopAutoScroll();
+  hideScrollZones();
+  cancelHoverOpen();
+  // Drag cancelled (or dropped somewhere else): fold back the folders that opened on hover.
+  if (restoreDragOpened(null)) { renderSource(); renderDest(); }
 });
+
+/* ---------- auto-scroll while dragging ----------
+   FIX: browsers barely scroll an inner panel during drag and drop, and the mouse wheel doesn't work
+   mid-drag, so folders further down the "Move to" tree (or the Browse tree) were unreachable.
+   Hold the pointer near the top or bottom of a panel (or over the area just above/below it)
+   and the panel scrolls; the closer to the edge, the faster. */
+const AS = { box: null, speed: 0, axis: 'y', raf: 0, last: 0, zone: null };
+const AS_EDGE = 60;      // px from the top/bottom edge where scrolling starts
+const AS_MAX = 22;       // px per frame at full speed
+const AS_ZONE = 14;      // px per frame while hovering a "Scroll up/down" bar
+function stopAutoScroll() {
+  if (AS.raf) cancelAnimationFrame(AS.raf);
+  AS.zone?.classList.remove('on');
+  AS.box = null; AS.speed = 0; AS.raf = 0; AS.zone = null;
+}
+function autoScrollStep() {
+  // dragover fires every ~50 ms while dragging; if it stops (pointer left the window), stop too.
+  if (!S.drag || !AS.box || !AS.speed || performance.now() - AS.last > 250) { AS.raf = 0; return; }
+  const k = AS.axis === 'x' ? 'scrollLeft' : 'scrollTop';
+  const before = AS.box[k];
+  AS.box[k] += AS.speed;
+  if (AS.box[k] === before) { AS.raf = 0; return; } // reached the end
+  AS.raf = requestAnimationFrame(autoScrollStep);
+}
+const ease = (d, edge) => Math.max(2, Math.round(AS_MAX * Math.min(1, Math.max(0, d / edge)) ** 2));
+function autoScrollTarget(e) {
+  // 1) The visible "Scroll up / Scroll down" bars.
+  const z = e.target.closest?.('[data-scroll]');
+  if (z) return { box: $('#' + z.dataset.for), speed: AS_ZONE * Number(z.dataset.scroll), axis: 'y', zone: z };
+  // 2) Recent chips: hold near the left/right end to slide the row sideways.
+  const rec = $('#recent');
+  if (rec && rec.offsetParent && rec.scrollWidth > rec.clientWidth) {
+    const r = rec.getBoundingClientRect();
+    if (e.clientY >= r.top && e.clientY <= r.bottom && e.clientX >= r.left && e.clientX <= r.right) {
+      const edge = Math.min(36, r.width / 4);
+      if (e.clientX < r.left + edge) return { box: rec, speed: -ease(r.left + edge - e.clientX, edge) / 2 - 2, axis: 'x' };
+      if (e.clientX > r.right - edge) return { box: rec, speed: ease(e.clientX - (r.right - edge), edge) / 2 + 2, axis: 'x' };
+      return null;
+    }
+  }
+  // 3) Near the top/bottom edge of a tree (or the list when reordering).
+  const boxes = [['#dest', '#destPane'], ['#source', '#sourcePane']];
+  if (canReorder()) boxes.push(['#rows', '#listPane']);
+  for (const [bs, ps] of boxes) {
+    const box = $(bs), pane = $(ps);
+    if (!box || !pane || !box.offsetParent || box.scrollHeight <= box.clientHeight) continue;
+    const pr = pane.getBoundingClientRect();
+    if (e.clientX < pr.left || e.clientX > pr.right || e.clientY < pr.top || e.clientY > pr.bottom) continue;
+    // Over a drop target outside the tree (Recent chips, the bin): let the user drop, don't scroll.
+    if (!box.contains(e.target) && e.target.closest?.('[data-drop], [data-trash], .chip')) return null;
+    const r = box.getBoundingClientRect();
+    const edge = Math.min(AS_EDGE, r.height / 3);
+    if (e.clientY < r.top + edge) return { box, speed: -ease(r.top + edge - e.clientY, edge), axis: 'y' };
+    if (e.clientY > r.bottom - edge) return { box, speed: ease(e.clientY - (r.bottom - edge), edge), axis: 'y' };
+    return null;
+  }
+  return null;
+}
+document.addEventListener('dragover', (e) => {
+  if (!S.drag) return;
+  AS.last = performance.now();
+  const t = autoScrollTarget(e);
+  if (AS.zone && AS.zone !== t?.zone) AS.zone.classList.remove('on');
+  if (!t || !t.box) { AS.box = null; AS.speed = 0; AS.zone = null; return; }
+  AS.box = t.box; AS.speed = t.speed; AS.axis = t.axis; AS.zone = t.zone || null;
+  AS.zone?.classList.add('on');
+  if (!AS.raf) AS.raf = requestAnimationFrame(autoScrollStep);
+}, true);
+
+/* ---------- "Scroll up / Scroll down" bars (shown only while dragging) ---------- */
+function updateScrollZones() {
+  for (const z of document.querySelectorAll('.scroll-zone')) {
+    const box = $('#' + z.dataset.for);
+    if (!S.drag || !box || !box.offsetParent) { z.hidden = true; continue; }
+    const max = box.scrollHeight - box.clientHeight;
+    z.hidden = Number(z.dataset.scroll) < 0 ? box.scrollTop <= 1 : box.scrollTop >= max - 1;
+    if (z.hidden && z === AS.zone) z.classList.remove('on');
+  }
+}
+function hideScrollZones() {
+  document.querySelectorAll('.scroll-zone').forEach((z) => { z.hidden = true; z.classList.remove('on'); });
+}
+for (const sel of ['#source', '#dest']) $(sel).addEventListener('scroll', () => { if (S.drag) updateScrollZones(); }, { passive: true });
+
+/* ---------- open a folder by hovering over it while dragging ----------
+   Hold a dragged bookmark (or folder) over a closed folder for a moment and it opens.
+   Folders opened this way close again after the drag, except the ones leading to where you dropped. */
+const HOVER_OPEN_MS = 600;
+const HO = { id: null, item: null, timer: 0 };
+S.dragOpened = new Set();
+function cancelHoverOpen() {
+  clearTimeout(HO.timer);
+  HO.item?.classList.remove('open-soon');
+  HO.id = null; HO.item = null; HO.timer = 0;
+}
+function hoverOpen(e) {
+  const it = e.target.closest('.fitem');
+  const closed = it && it.querySelector('.twisty.closed') && S.collapsed.has(it.dataset.id);
+  if (!closed) { if (HO.id) cancelHoverOpen(); return; }
+  if (HO.item === it) return;
+  cancelHoverOpen();
+  HO.id = it.dataset.id; HO.item = it;
+  it.classList.add('open-soon');
+  HO.timer = setTimeout(() => expandInPlace(it), HOVER_OPEN_MS);
+}
+// Insert the children right under the folder without re-rendering the tree, so the drag in progress
+// (whose source element may live in this tree) is never interrupted.
+function expandInPlace(it) {
+  const id = it.dataset.id, n = S.nodes.get(id);
+  HO.item?.classList.remove('open-soon'); HO.id = null; HO.item = null; HO.timer = 0;
+  if (!S.drag || !n || !it.isConnected || !S.collapsed.has(id)) return;
+  S.collapsed.delete(id);
+  S.dragOpened.add(id);
+  it.querySelector('.twisty')?.classList.remove('closed');
+  const mode = it.closest('#source') ? 'src' : 'dest';
+  const frag = document.createDocumentFragment();
+  appendTree(frag, n.children || [], mode);
+  it.after(frag);
+  if (mode === 'dest') markCurrentFolder();
+  updateScrollZones();
+}
+// Returns true if anything changed. keepFor: the folder dropped into (its ancestors stay open).
+function restoreDragOpened(keepFor) {
+  if (!S.dragOpened.size) return false;
+  const keep = new Set();
+  for (let id = keepFor; id && S.nodes.has(id); id = S.nodes.get(id).parentId) keep.add(id);
+  for (const id of S.dragOpened) if (!keep.has(id) && S.nodes.has(id)) S.collapsed.add(id);
+  S.dragOpened.clear();
+  savePrefs();
+  return true;
+}
+
 function dropAllowed(t) {
   if (!S.drag || !t) return false;
   if (t.dataset.trash) return true;
@@ -1212,6 +1363,7 @@ for (const sel of ['#source', '#dest', '#recent', '#trash']) {
   const box = $(sel);
   if (!box) continue;
   box.addEventListener('dragover', (e) => {
+    if (S.drag && (sel === '#source' || sel === '#dest')) hoverOpen(e);
     const t = e.target.closest('[data-drop], [data-trash]');
     if (!dropAllowed(t)) return;
     e.preventDefault();
@@ -1219,6 +1371,7 @@ for (const sel of ['#source', '#dest', '#recent', '#trash']) {
     t.classList.add('drop');
   });
   box.addEventListener('dragleave', (e) => {
+    if (HO.item && e.target.closest?.('.fitem') === HO.item && !HO.item.contains(e.relatedTarget)) cancelHoverOpen();
     const t = e.target.closest('[data-drop], [data-trash]');
     if (t && !t.contains(e.relatedTarget)) t.classList.remove('drop');
   });
@@ -1230,13 +1383,16 @@ for (const sel of ['#source', '#dest', '#recent', '#trash']) {
     S.drag = null;
     $('#trash').hidden = true;
     clearDropMarks();
-    if (t.dataset.trash) return d.kind === 'folder' ? deleteFolders([d.id]) : deleteSelected();
+    stopAutoScroll();
+    hideScrollZones();
+    cancelHoverOpen();
+    restoreDragOpened(t.dataset.trash ? null : t.dataset.id);
+    if (t.dataset.trash) return d.kind === 'folder' ? deleteFolders([d.id]) : deleteSelected({ viaDrag: true });
     if (d.kind === 'folder') moveFolder(d.id, t.dataset.id);
-    else moveTo(t.dataset.id);
+    else moveTo(t.dataset.id, { viaDrag: true });
   });
 }
-// Reorder inside a folder: drop between rows.
-let dropRow = null, dropAfter = false;
+// Reorder inside a folder: drop between rows. (dropRow / dropAfter are declared with the drag state above.)
 $('#rows').addEventListener('dragover', (e) => {
   if (!S.drag || S.drag.kind !== 'bookmarks' || !canReorder()) return;
   const row = e.target.closest('.row');
@@ -1258,6 +1414,10 @@ $('#rows').addEventListener('drop', (e) => {
   dropRow = null;
   S.drag = null;
   $('#trash').hidden = true;
+  stopAutoScroll();
+  hideScrollZones();
+  cancelHoverOpen();
+  restoreDragOpened(null);
   reorderTo(id, after);
 });
 $('#rows').addEventListener('dragleave', (e) => {
@@ -1417,7 +1577,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 /* ---------- start ---------- */
 (async function init() {
   hydrateIcons();
-  try { $('#aboutVersion').textContent = `Version ${chrome.runtime.getManifest().version} · Chromium browsers · formerly BookmarkFlick`; } catch {}
+  try { $('#aboutVersion').textContent = `Version ${chrome.runtime.getManifest().version} · Chromium browsers`; } catch {}
   await restoreSettings();
   await reload();
   const { seenHelp, bannerDismissed } = await chrome.storage.local.get(['seenHelp', 'bannerDismissed']);
